@@ -66,8 +66,11 @@ export function createPaymentController({ config = COMMERCE_CONFIG, orderId, sto
         if (config.environment === "production" && (hold?.orderId !== orderId || !CHECKOUT_OWNER_KEY.test(hold?.key || ""))) return { action: "ownership-required", status: 0, payload: null };
         const storageKey = checkoutStorageKey(`payment-operation:${orderId}`, config);
         const raw = storage.getItem(storageKey);
-        const operation = raw ? JSON.parse(raw) : { provider, operationId: uuid() };
-        if (!["STRIPE", "PAYPAL"].includes(operation?.provider) || !ORDER_ID_PATTERN.test(operation?.operationId || "") || operation.provider !== provider) return { action: "conflict", status: 0, payload: null };
+        let operation;
+        try { operation = raw === null ? { provider, operationId: uuid() } : JSON.parse(raw); }
+        catch { return { action: config.environment === "production" ? "ownership-required" : "retry", status: 0, payload: null }; }
+        if (!["STRIPE", "PAYPAL"].includes(operation?.provider) || !ORDER_ID_PATTERN.test(operation?.operationId || "")) return { action: config.environment === "production" ? "ownership-required" : "conflict", status: 0, payload: null };
+        if (operation.provider !== provider) return { action: "conflict", status: 0, payload: null };
         // Persist before the request. A lost response or hosted redirect never
         // consumes this identity; a reload must use the same provider/operation.
         if (!raw) storage.setItem(storageKey, JSON.stringify(operation));
@@ -77,3 +80,4 @@ export function createPaymentController({ config = COMMERCE_CONFIG, orderId, sto
     }
   };
 }
+

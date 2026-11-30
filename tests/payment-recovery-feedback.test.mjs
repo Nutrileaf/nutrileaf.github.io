@@ -45,3 +45,23 @@ test('TEST ownership storage failures preserve the existing retry outcome',async
   const result=await payment.createPaymentController({config,orderId:'11111111-1111-4111-8111-111111111111',storage:{getItem(){throw Error('offline failure');}}}).initiate('STRIPE');
   assert.equal(result.action,'retry');
 });
+
+for(const [name,savedOperation] of [
+  ['empty record',''],
+  ['malformed JSON','{'],
+  ['invalid provider operation',JSON.stringify({provider:'STRIPE',operationId:'not-a-uuid'})]
+])test(name+' in a saved production payment requires reconciliation before another provider attempt',async()=>{
+  const config={enabled:true,environment:'production',apiBase:'https://commerce.example.test',scope:{productId:'product-1',quantity:1}};
+  const orderId='11111111-1111-4111-8111-111111111111';
+  const hold=JSON.stringify({key:'checkout-33333333-3333-4333-8333-333333333333',orderId});
+  let effects=0;
+  const result=await payment.createPaymentController({config,orderId,
+    storage:{getItem(){return savedOperation;},setItem(){effects++;}},
+    holdStorage:{getItem(){return hold;}},
+    uuid(){effects++;return '22222222-2222-4222-8222-222222222222';},
+    fetchImpl(){effects++;throw Error('must not send');}
+  }).initiate('STRIPE');
+  assert.equal(result.action,'ownership-required');assert.equal(effects,0);
+  assert.equal(payment.paymentRecoveryFeedback(result.action).retryAllowed,false);
+});
+
