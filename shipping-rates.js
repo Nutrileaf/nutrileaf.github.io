@@ -22,6 +22,9 @@ export async function getShippingRates({ config = COMMERCE_CONFIG, body, now = D
       const rates = payload.rates.map(rate => safeRate(rate, now));
       if (rates.every(Boolean) && new Set(rates.map(rate => rate.rate_id)).size === rates.length) return { action: "rates", status: 200, payload: { rates } };
     }
+    if (response.status === 409 && payload?.error?.code === "PACKING_POLICY_REQUIRED") {
+      return { action: "packing-required", status: 409, payload: null };
+    }
     if (response.status === 409 && ["SHIPPING_REVIEW_REQUIRED", "SHIPPING_ADDRESS_REVIEW_REQUIRED"].includes(payload?.error?.code)) return { action: "review-required", status: 409, payload: null };
     return { action: response.status === 400 ? "invalid" : "retry", status: response.status, payload: null };
   } catch { return { action: "retry", status: 0, payload: null }; }

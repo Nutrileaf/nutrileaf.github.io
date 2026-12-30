@@ -12,6 +12,8 @@ function render(message, kind = "") {
   result.className = `order-status-result ${kind}`.trim();
 }
 
+// Never allow a native form submission to put an email in the URL.
+form.addEventListener?.("submit", event => event.preventDefault());
 if (!commerceApiBase()) {
   form.hidden = true;
   render("Order status is currently unavailable. Please contact the store for help.", "error");

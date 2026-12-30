@@ -113,9 +113,20 @@
   <p class="eyebrow">STAY CONNECTED</p>
   <h2 id="newsletter-title">Fresh soap batches &amp; beauty essentials</h2>
   <p>Get first notice of new soap batches, restocks, and self-care favorites.</p>
+  <template id="newsletterEmbed">
   <div class="kit-newsletter-form">
     <script async data-uid="399e8d39ce" src="https://nutrileaf.kit.com/399e8d39ce/index.js"></script>
   </div>
+  </template>
+  <script type="module">
+    import { COMMERCE_CONFIG } from "./commerce-config.js";
+    const embed = document.querySelector("#newsletterEmbed");
+    if (COMMERCE_CONFIG.environment === "production") {
+      embed.replaceWith(document.importNode(embed.content, true));
+    } else {
+      embed.closest(".newsletter").hidden = true;
+    }
+  </script>
   <p class="newsletter-privacy">By subscribing, you agree to receive Nutrileaf updates by email. You can unsubscribe at any time. See our <a href="privacy.html">Privacy Notice</a>.</p>
 </section>
 

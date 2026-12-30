@@ -6,6 +6,16 @@
 
 No URL parameter, browser global, stored value, customer input or catalog response can choose the commerce environment, ingress or product scope. An explicit source change is required before separately reviewed activation. This change does not provide that activation or authorize an endpoint.
 
+## Customer selection in isolated TEST fixtures
+
+The published configuration remains disabled. This proposal has no production mode for customer-selected carts. An explicit TEST source configuration can supply a list of product IDs and quantity limits for the existing TEST origin. Its catalog reads, cart, order hold and payment recovery remain separate from production. Every request still needs independent server checks for the complete cart, stock, tax and shipping. A listing by itself grants no permission to sell.
+
+- The customer can choose several eligible items, adjust quantities, select shipping and review server totals before continuing to Stripe. The Stripe page returns to NutriLeaf for authoritative order status.
+- The one-package objective is to pack items together when they fit. The storefront sends only product IDs and quantities for the cart. It never adds postage estimates or assumes that one product’s shipping profile covers a larger parcel. The current backend rejects a second unit. A combined rate in the tests is a simulated future response.
+- When a shipping quote needs packing or address review, the customer retains the cart without creating an order. An uncertain order submission retains its saved identity. A known packing hold cannot resume automatically. Resolving a review and selecting a fresh rate require separate backend and customer work.
+- TEST suppresses the production newsletter and analytics. The default catalog still uses its existing integrations. Include both the normal newsletter and the isolated TEST behavior in browser verification.
+- The local tests use simulated page controls, storage and responses. They make no provider calls and do not qualify a browser, an API deployment, carrier rates or a payment.
+
 ## Required public interface
 
 The following are the existing backend P13/P15/P16/P29 path and body contracts. `apiBase` is deliberately unset; no publicly reachable production ingress has been accepted for this storefront. A future ingress must preserve these public contracts and CORS support for `https://nutrileaf.github.io` without exposing an operator or administrative route or browser credential.

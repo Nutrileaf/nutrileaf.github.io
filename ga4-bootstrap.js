@@ -1,3 +1,5 @@
+import { COMMERCE_CONFIG } from "./commerce-config.js";
+
 export const NUTRILEAF_GA4_MEASUREMENT_ID = "G-8V7YT8ELZ2";
 
 const MEASUREMENT_ID_PATTERN = /^G-[A-Z0-9]+$/;
@@ -24,6 +26,6 @@ export function initializeGa4({ runtime = globalThis.window, documentRef = globa
   return true;
 }
 
-if (typeof globalThis.window === "object" && typeof globalThis.document === "object") {
+if (COMMERCE_CONFIG.environment === "production" && typeof globalThis.window === "object" && typeof globalThis.document === "object") {
   initializeGa4();
 }

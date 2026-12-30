@@ -1,5 +1,6 @@
-import { COMMERCE_CONFIG, commerceApiBase, checkoutStorageKey, ORDER_ID_PATTERN } from "./commerce-config.js";
+import { selectionEnabled, COMMERCE_CONFIG, commerceApiBase, checkoutStorageKey, ORDER_ID_PATTERN } from "./commerce-config.js";
 import { readCheckoutHold } from "./checkout-state.js";
+const needsOwnership = config => config.environment === "production" || selectionEnabled(config);
 const CHECKOUT_OWNER_KEY = /^checkout-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function paymentRecoveryFeedback(action) {
@@ -28,7 +29,7 @@ export async function submitPaymentInitiation({ config = COMMERCE_CONFIG, orderI
   const apiBase = commerceApiBase(config);
   if (!apiBase) return { action: "disabled", status: 0, payload: null };
   if (!ORDER_ID_PATTERN.test(orderId || "") || !ORDER_ID_PATTERN.test(operationId || "") || !["STRIPE", "PAYPAL"].includes(provider)) return { action: "invalid", status: 0, payload: null };
-  if (config.environment === "production" && !CHECKOUT_OWNER_KEY.test(checkoutKey || "")) return { action: "ownership-required", status: 0, payload: null };
+  if (needsOwnership(config) && (typeof checkoutKey !== "string" || !CHECKOUT_OWNER_KEY.test(checkoutKey))) return { action: "ownership-required", status: 0, payload: null };
   try {
     const response = await fetchImpl(`${apiBase}/checkout/orders/${encodeURIComponent(orderId)}/payments`, {
       method: "POST",
@@ -61,15 +62,15 @@ export function createPaymentController({ config = COMMERCE_CONFIG, orderId, sto
       try {
         let hold;
         try { hold = readCheckoutHold({ storage: holdStorage, config }); }
-        catch { return { action: config.environment === "production" ? "ownership-required" : "retry", status: 0, payload: null }; }
+        catch { return { action: needsOwnership(config) ? "ownership-required" : "retry", status: 0, payload: null }; }
         if (hold?.legacy) return { action: "conflict", status: 0, payload: null };
-        if (config.environment === "production" && (hold?.orderId !== orderId || !CHECKOUT_OWNER_KEY.test(hold?.key || ""))) return { action: "ownership-required", status: 0, payload: null };
+        if (needsOwnership(config) && (hold?.orderId !== orderId || !CHECKOUT_OWNER_KEY.test(hold?.key || ""))) return { action: "ownership-required", status: 0, payload: null };
         const storageKey = checkoutStorageKey(`payment-operation:${orderId}`, config);
         const raw = storage.getItem(storageKey);
         let operation;
         try { operation = raw === null ? { provider, operationId: uuid() } : JSON.parse(raw); }
-        catch { return { action: config.environment === "production" ? "ownership-required" : "retry", status: 0, payload: null }; }
-        if (!["STRIPE", "PAYPAL"].includes(operation?.provider) || !ORDER_ID_PATTERN.test(operation?.operationId || "")) return { action: config.environment === "production" ? "ownership-required" : "conflict", status: 0, payload: null };
+        catch { return { action: needsOwnership(config) ? "ownership-required" : "retry", status: 0, payload: null }; }
+        if (!["STRIPE", "PAYPAL"].includes(operation?.provider) || !ORDER_ID_PATTERN.test(operation?.operationId || "")) return { action: needsOwnership(config) ? "ownership-required" : "conflict", status: 0, payload: null };
         if (operation.provider !== provider) return { action: "conflict", status: 0, payload: null };
         // Persist before the request. A lost response or hosted redirect never
         // consumes this identity; a reload must use the same provider/operation.
