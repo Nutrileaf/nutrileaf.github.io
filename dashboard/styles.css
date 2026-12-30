@@ -192,8 +192,10 @@ textarea { resize: vertical; }
 
 .product-card-photo {
   display: grid;
+  grid-template: 100% / 100%;
   place-items: center;
   height: 132px;
+  overflow: hidden;
   background: linear-gradient(135deg, #eef7f0, #f9f1e9);
   color: #829087;
   font-weight: 800;

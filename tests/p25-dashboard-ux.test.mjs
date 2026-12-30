@@ -161,6 +161,17 @@ test("photo selection, status announcements, touch targets, and responsive layou
   assert.match(css, /overflow-wrap|word-break/);
 });
 
+test("product card thumbnails fill the photo frame without covering product details", () => {
+  const css = dashboardSource("styles.css");
+  const frame = css.match(/\.product-card-photo\s*\{([^}]*)\}/)?.[1] ?? "";
+  const image = css.match(/\.product-card-photo\s+img\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(frame, /grid-template:\s*100%\s*\/\s*100%/);
+  assert.match(frame, /overflow:\s*hidden/);
+  assert.match(image, /width:\s*100%/);
+  assert.match(image, /height:\s*100%/);
+  assert.match(image, /object-fit:\s*cover/);
+});
+
 test("operator actions cannot silently discard unsaved product details", () => {
   const app = dashboardSource("app.js");
   assert.match(app, /function ensureNoUnsavedDetails\(/);
