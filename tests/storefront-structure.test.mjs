@@ -50,3 +50,13 @@ test("product detail resolves the authoritative catalog product ID", () => {
   assert.match(html, /nutrileafCatalogReady/);
   assert.doesNotMatch(html, /Number\(id\)/);
 });
+
+test("the confirmation card and email field shrink on narrow screens and long order IDs wrap", () => {
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const rule = selector => css.split(selector + "{")[1]?.split("}")[0] || "";
+  assert.match(rule(".confirmation-page"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(rule(".confirmation-card"), /min-width:\s*0/);
+  assert.match(rule(".confirmation-card input"), /min-width:\s*0/);
+  assert.match(rule(".confirmation-card input"), /width:\s*100%/);
+  assert.match(rule(".order-status-result"), /overflow-wrap:\s*anywhere/);
+});
