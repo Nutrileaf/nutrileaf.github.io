@@ -30,7 +30,7 @@ for(const mode of ['combined','subtotal','subtotal-free','packing-refusal','addr
   test('offline storefront callbacks · '+mode,async t=>{
     const fixed=mode.startsWith('subtotal'), free=mode==='subtotal-free';
     const rateId=fixed?'nl-flat-v1-'+crypto.randomUUID():'ground';
-    const subtotal=free?7500:2100, shipping=free?0:fixed?699:535;
+    const subtotal=free?5000:2100, shipping=free?0:fixed?699:535;
     const release=fixed?{...config,shippingPricing:'subtotal-v1'}:mode==='invalid-scope'?{...config,scope:{products:[]}}:config;
     const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'cart-flow-'));
     const globals=['document','window','location','FormData','localStorage','sessionStorage','fetch'];
@@ -62,7 +62,7 @@ for(const mode of ['combined','subtotal','subtotal-free','packing-refusal','addr
       if(mode==='invalid-scope'){requests.push('unexpected');return Response.json({})}
       assert.equal(new URL(url).origin,testOrigin);
       const route=new URL(url).pathname;
-      if(route==='/products')return Response.json({products:free?catalog.map(p=>p.id==='soap'?{...p,price:3300}:p):catalog});
+      if(route==='/products')return Response.json({products:free?catalog.map(p=>p.id==='soap'?{...p,price:2050}:p):catalog});
       const body=JSON.parse(init.body);
       requests.push([route,body,init.headers['Idempotency-Key']]);
       if(route==='/checkout/shipping/rates'){
@@ -106,12 +106,21 @@ for(const mode of ['combined','subtotal','subtotal-free','packing-refusal','addr
     assert.equal(window.nutrileafAddToCart('soap',2),true);
     assert.equal(window.nutrileafAddToCart('balm'),true);
     assert.deepEqual(viewCart(),expected);
-    assert.equal(el['#cartTotal'].textContent,free?'$75.00':'$21.00');
+    assert.equal(el['#cartTotal'].textContent,free?'$50.00':'$21.00');
     if(fixed){
       assert.equal(el['#cartShipping'].hidden,false);
       assert.equal(el['#cartFee'].textContent,free?'Free':'$6.99');
-      assert.equal(el['#cartBeforeTax'].textContent,free?'$75.00':'$27.99');
-      assert.match(el['#freeShippingNote'].textContent,free?/qualifies for free shipping/:/54[.]00/);
+      assert.equal(el['#cartBeforeTax'].textContent,free?'$50.00':'$27.99');
+      assert.match(el['#freeShippingNote'].textContent,free?/qualifies for free shipping/:/29[.]00/);
+      assert.equal(el['.cart-panel .tiny'].textContent,'Standard shipping is free on orders of $50.00 or more and $6.99 on smaller orders. Tax is calculated at checkout.');
+      if(free){
+        minus.events.click();
+        assert.equal(el['#cartFee'].textContent,'$6.99');
+        assert.equal(el['#freeShippingNote'].textContent,'Add $20.50 more for free shipping.');
+        plus.events.click();
+        assert.equal(el['#cartFee'].textContent,'Free');
+        assert.equal(el['#cartBeforeTax'].textContent,'$50.00');
+      }
       assert.equal(label.hidden,true);
       assert.equal(el['#shippingRatesButton'].textContent,'Confirm shipping');
     }
@@ -145,7 +154,7 @@ for(const mode of ['combined','subtotal','subtotal-free','packing-refusal','addr
       assert.match(el['#checkoutStatus'].textContent,/safe payment/);
       assert.equal(stripe.events.click,undefined);assert.equal(redirects.length,0);return;
     }
-    assert.equal(el['#checkoutForm'].hidden,true);assert.match(el['#checkoutStatus'].innerHTML,free?/76[.]00/:fixed?/28[.]99/:/27[.]35/);
+    assert.equal(el['#checkoutForm'].hidden,true);assert.match(el['#checkoutStatus'].innerHTML,free?/51[.]00/:fixed?/28[.]99/:/27[.]35/);
     if(mode==='lost-hold')localStorage.removeItem(holdKey);
     el['#checkoutStatus'].insertAdjacentHTML=()=>{};
     await stripe.events.click();

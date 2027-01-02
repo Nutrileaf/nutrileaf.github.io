@@ -1,12 +1,15 @@
 import { COMMERCE_CONFIG, commerceApiBase, isSupportedCheckoutCart, selectionEnabled } from "./commerce-config.js";
 
+export const FREE_SHIPPING_THRESHOLD_CENTS = 5000;
+export const STANDARD_SHIPPING_CENTS = 699;
+
 export function subtotalShippingEnabled(config = COMMERCE_CONFIG) {
   return selectionEnabled(config) && config.shippingPricing === "subtotal-v1";
 }
 
 export function standardShipping(subtotal) {
   if (!Number.isSafeInteger(subtotal) || subtotal <= 0) return null;
-  return subtotal >= 7500 ? 0 : subtotal >= 3500 ? 1299 : 699;
+  return subtotal >= FREE_SHIPPING_THRESHOLD_CENTS ? 0 : STANDARD_SHIPPING_CENTS;
 }
 
 // Display only. The API reads its own prices and validates the selected offer.
@@ -19,7 +22,7 @@ export function cartShipping(items, products) {
     subtotal += price * item.quantity;
   }
   const amount = standardShipping(subtotal);
-  return amount === null ? null : { subtotal, amount, remaining: Math.max(0, 7500 - subtotal) };
+  return amount === null ? null : { subtotal, amount, remaining: Math.max(0, FREE_SHIPPING_THRESHOLD_CENTS - subtotal) };
 }
 
 function safeRate(rate, now) {

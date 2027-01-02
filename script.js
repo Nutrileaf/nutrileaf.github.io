@@ -6,7 +6,7 @@ import { normalizeProductAvailability, isProductPurchasable, resolveProductImage
 import { CATALOG_API_BASE } from "./p27-catalog-launch.js";
 import { selectionEnabled, selectionLimit, selectionCartKey, COMMERCE_CONFIG, commerceApiBase, isSupportedCheckoutCart, checkoutStorageKey } from "./commerce-config.js";
 
-import { cartShipping, subtotalShippingEnabled } from "./shipping-rates.js";
+import { cartShipping, subtotalShippingEnabled, FREE_SHIPPING_THRESHOLD_CENTS, STANDARD_SHIPPING_CENTS } from "./shipping-rates.js";
 
 const products=[];
 const fixedShipping=subtotalShippingEnabled();
@@ -151,7 +151,7 @@ if(customerSelection && cartButton && cartDrawer && checkoutDialog){
   $(".checkout-notice").textContent="Choose your shipping service and review the total before payment.";
   shippingStatus.textContent="Enter your delivery details to see shipping options.";
   if(fixedShipping){
-    $(".cart-panel .tiny").textContent="Standard shipping is $6.99 under $35, $12.99 from $35 to $74.99 and free at $75 or more. Tax is calculated at checkout.";
+    $(".cart-panel .tiny").textContent=`Standard shipping is free on orders of ${money(FREE_SHIPPING_THRESHOLD_CENTS/100)} or more and ${money(STANDARD_SHIPPING_CENTS/100)} on smaller orders. Tax is calculated at checkout.`;
     $(".checkout-notice").textContent="Confirm standard shipping, then review your total before payment.";
     shippingSelect.closest("label").hidden=true;
     shippingButton.textContent="Confirm shipping";
