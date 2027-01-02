@@ -1,3 +1,4 @@
+import { standardShipping } from "./shipping-rates.js";
 import { selectionEnabled, selectionCartKey, COMMERCE_CONFIG, checkoutStorageKey, isSupportedCheckoutCart, ORDER_ID_PATTERN } from "./commerce-config.js";
 
 function cleanText(value) {
@@ -69,12 +70,27 @@ export function normalizeCheckoutOrder(order) {
   return Object.fromEntries(["id", "order_number", "status", "currency", "subtotal", "tax", "shipping", "total"].map(key => [key, order[key]]));
 }
 
-export function prepareCheckoutAttempt({ request, stored = null, hold = null, cartRevision, uuid = () => crypto.randomUUID() }) {
+export function prepareCheckoutAttempt({ request, shippingRate, stored = null, hold = null, cartRevision, uuid = () => crypto.randomUUID() }) {
   // An unknown or pending server effect must be resolved using the original
   // request and identity, including its original shipping rate.
   if (stored) return stored;
   if (hold) throw new Error("Previous checkout requires reconciliation");
-  return { request, fingerprint: checkoutFingerprint(request), key: `checkout-${uuid()}`, cartRevision };
+  const attempt = { request, fingerprint: checkoutFingerprint(request), key: `checkout-${uuid()}`, cartRevision };
+  if (request.shipping_rate_id?.startsWith("nl-flat-v1-")) {
+    if (shippingRate?.rate_id !== request.shipping_rate_id) throw new Error("Confirm shipping for this order");
+    attempt.shippingConfirmation = confirmedShipping(shippingRate);
+  }
+  return attempt;
+}
+
+// The customer-approved cents stay in this tab, separate from the API request.
+function confirmedShipping(rate, order) {
+  const amount = standardShipping(rate?.subtotal);
+  if (amount === null || amount !== rate.amount ||
+      (order && (order.subtotal !== rate.subtotal || order.shipping !== amount))) {
+    throw new Error("Saved shipping charge requires review");
+  }
+  return { subtotal: rate.subtotal, amount };
 }
 
 export function readCheckoutHold({ storage, config = COMMERCE_CONFIG }) {
@@ -143,6 +159,8 @@ function readStoredAttempt(storage, config, terminal) {
     throw new Error("Saved checkout requires review");
   }
   return { request: attempt.request, fingerprint: attempt.fingerprint, key: attempt.key, cartRevision: attempt.cartRevision,
+    ...(attempt.request.shipping_rate_id.startsWith("nl-flat-v1-")
+      ? { shippingConfirmation: confirmedShipping(attempt.shippingConfirmation, attempt.order) } : {}),
     ...(attempt.packingReview === true ? { packingReview: true } : {}),
     ...(attempt.order ? { order: normalizeCheckoutOrder(attempt.order) } : {}) };
 }

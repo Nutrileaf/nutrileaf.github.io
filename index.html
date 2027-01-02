@@ -140,6 +140,11 @@
 <div class="cart-drawer" id="cartDrawer" hidden aria-hidden="true">
   <div class="cart-panel"><div class="cart-head"><h2>Your cart</h2><button id="closeCart" tabindex="-1">×</button></div>
   <div id="cartItems"></div><div class="cart-total"><span>Total</span><strong id="cartTotal">$0.00</strong></div>
+  <div id="cartShipping" hidden aria-live="polite">
+    <div><span>Standard shipping</span><strong id="cartFee"></strong></div>
+    <div><span>Before tax</span><strong id="cartBeforeTax"></strong></div>
+    <p id="freeShippingNote"></p>
+  </div>
   <button class="button full" id="checkoutButton" disabled tabindex="-1">Proceed to checkout</button>
   <p class="tiny">Online ordering is coming soon. Contact the store for availability.</p></div>
 </div>

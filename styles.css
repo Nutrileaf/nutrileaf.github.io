@@ -187,6 +187,11 @@
   font-size:17px;
 }
 .cart-total strong{font-size:20px;color:var(--green)}
+#cartShipping > div{display:flex;justify-content:space-between;gap:12px;margin:0 0 12px}
+#cartShipping > div + div{padding-top:14px;border-top:1px solid var(--line);font-weight:700}
+#cartShipping strong{color:var(--green)}
+#freeShippingNote{background:var(--sage);border-radius:10px;padding:12px 15px;color:var(--ink);font-size:14px;line-height:1.5;margin:14px 0}
+#checkoutForm label[hidden]{display:none}
 .button.full{width:100%;text-align:center}
 .tiny{
   margin:13px 0 0;

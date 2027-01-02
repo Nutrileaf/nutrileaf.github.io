@@ -1,4 +1,26 @@
-import { COMMERCE_CONFIG, commerceApiBase, isSupportedCheckoutCart } from "./commerce-config.js";
+import { COMMERCE_CONFIG, commerceApiBase, isSupportedCheckoutCart, selectionEnabled } from "./commerce-config.js";
+
+export function subtotalShippingEnabled(config = COMMERCE_CONFIG) {
+  return selectionEnabled(config) && config.shippingPricing === "subtotal-v1";
+}
+
+export function standardShipping(subtotal) {
+  if (!Number.isSafeInteger(subtotal) || subtotal <= 0) return null;
+  return subtotal >= 7500 ? 0 : subtotal >= 3500 ? 1299 : 699;
+}
+
+// Display only. The API reads its own prices and validates the selected offer.
+export function cartShipping(items, products) {
+  let subtotal = 0;
+  for (const item of items) {
+    const price = products.find(p => p.id === item.product_id)?.priceCents;
+    if (!Number.isSafeInteger(price) || price <= 0 ||
+        !Number.isSafeInteger(item.quantity) || item.quantity <= 0) return null;
+    subtotal += price * item.quantity;
+  }
+  const amount = standardShipping(subtotal);
+  return amount === null ? null : { subtotal, amount, remaining: Math.max(0, 7500 - subtotal) };
+}
 
 function safeRate(rate, now) {
   if (typeof rate?.rate_id !== "string" || !rate.rate_id || typeof rate.carrier !== "string" || !rate.carrier ||
@@ -20,6 +42,15 @@ export async function getShippingRates({ config = COMMERCE_CONFIG, body, now = D
     try { payload = await response.json(); } catch {}
     if (response.status === 200 && Array.isArray(payload?.rates) && payload.rates.length) {
       const rates = payload.rates.map(rate => safeRate(rate, now));
+      if (subtotalShippingEnabled(config)) {
+        const rate = rates[0], subtotal = payload.rates[0]?.subtotal;
+        if (rates.length !== 1 || !rate?.rate_id.startsWith("nl-flat-v1-") ||
+            rate.carrier !== "NutriLeaf" || rate.service !== "Standard shipping" ||
+            rate.amount !== standardShipping(subtotal)) return { action: "retry", status: 200, payload: null };
+        rate.subtotal = subtotal;
+      } else if (rates.some(r => r?.rate_id.startsWith("nl-flat-v1-"))) {
+        return { action: "retry", status: 200, payload: null };
+      }
       if (rates.every(Boolean) && new Set(rates.map(rate => rate.rate_id)).size === rates.length) return { action: "rates", status: 200, payload: { rates } };
     }
     if (response.status === 409 && payload?.error?.code === "PACKING_POLICY_REQUIRED") {

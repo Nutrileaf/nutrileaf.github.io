@@ -6,7 +6,11 @@ import { normalizeProductAvailability, isProductPurchasable, resolveProductImage
 import { CATALOG_API_BASE } from "./p27-catalog-launch.js";
 import { selectionEnabled, selectionLimit, selectionCartKey, COMMERCE_CONFIG, commerceApiBase, isSupportedCheckoutCart, checkoutStorageKey } from "./commerce-config.js";
 
+import { cartShipping, subtotalShippingEnabled } from "./shipping-rates.js";
+
 const products=[];
+const fixedShipping=subtotalShippingEnabled();
+const shippingText=amount=>amount===0?"Free":money(amount/100);
 const customerSelection = selectionEnabled();
 const productionStore=COMMERCE_CONFIG.environment==="production" && !Object.hasOwn(COMMERCE_CONFIG.scope ?? {}, "products");
 const cartKey = customerSelection ? selectionCartKey() : productionStore ? "nutrileaf-cart-v2" : null;
@@ -42,7 +46,7 @@ async function loadCatalog(){
   if(!response.ok) throw new Error("Catalog unavailable");
   const payload=await response.json();
   if(customerSelection && !Array.isArray(payload?.products)) throw new Error("Catalog unavailable");
-  products.splice(0,products.length,...normalizeCatalog(payload.products).map(p=>({...p,type:p.category||"Other",desc:p.description||"",price:Number(p.price)/100,symbol:"✿",availability:normalizeProductAvailability(p),image:customerSelection ? selectionImage(p) : resolveProductImage(p,API_BASE)})));
+  products.splice(0,products.length,...normalizeCatalog(payload.products).map(p=>({...p,type:p.category||"Other",desc:p.description||"",priceCents:p.price,price:Number(p.price)/100,symbol:"✿",availability:normalizeProductAvailability(p),image:customerSelection ? selectionImage(p) : resolveProductImage(p,API_BASE)})));
   const priorCart=JSON.stringify(cart);
   if(!customerSelection) cart=cart.filter(item=>products.some(product=>String(product.id)===item.product_id));
   if(commerceReady&&priorCart!==JSON.stringify(cart))localStorage.setItem(checkoutStorageKey("cart-revision"),crypto.randomUUID());
@@ -96,6 +100,20 @@ function renderCart(){
    const item=cart.find(row=>row.product_id===button.dataset.decrease);
    if(item && item.quantity>1){item.quantity--;save()}
  }));
+ if(fixedShipping){
+   const summary=canCheckOutCart()?cartShipping(cart,products):null;
+   $("#cartShipping").hidden=!summary;
+   if(summary){
+     cartTotal.textContent=money(summary.subtotal/100);
+     $("#cartFee").textContent=shippingText(summary.amount);
+     $("#cartBeforeTax").textContent=money((summary.subtotal+summary.amount)/100);
+     $("#freeShippingNote").textContent=summary.remaining
+       ? "Add "+money(summary.remaining/100)+" more for free shipping."
+       : "Your order qualifies for free shipping.";
+     return;
+   }
+   if(cart.length){cartTotal.textContent="Check items";checkoutButton.disabled=true;return}
+ }
  if(customerSelection && cart.length && !canCheckOutCart()){cartTotal.textContent="Check items";return}
  cartTotal.textContent=money(cart.reduce((s,x)=>s+(((products.find(p=>String(p.id)===x.product_id)||{}).price||0)*x.quantity),0));
 }
@@ -132,6 +150,13 @@ if(customerSelection && cartButton && cartDrawer && checkoutDialog){
   $(".cart-panel .tiny").textContent="Shipping and tax are calculated before payment.";
   $(".checkout-notice").textContent="Choose your shipping service and review the total before payment.";
   shippingStatus.textContent="Enter your delivery details to see shipping options.";
+  if(fixedShipping){
+    $(".cart-panel .tiny").textContent="Standard shipping is $6.99 under $35, $12.99 from $35 to $74.99 and free at $75 or more. Tax is calculated at checkout.";
+    $(".checkout-notice").textContent="Confirm standard shipping, then review your total before payment.";
+    shippingSelect.closest("label").hidden=true;
+    shippingButton.textContent="Confirm shipping";
+    shippingStatus.textContent="Enter your delivery details to confirm shipping.";
+  }
 }
 let shippingSelection=null,shippingGeneration=0,shippingBusy=false,checkoutBusy=false;
 let activeCheckoutAttempt=null,checkoutRecoveryHold=null,checkoutSession=null,checkoutStorageError=false;
@@ -174,7 +199,7 @@ function currentShippingRate(){return checkoutForm?selectedShippingRate(shipping
 function resetShippingSelection(){
  shippingGeneration++;shippingSelection=null;
  if(shippingSelect){shippingSelect.innerHTML='<option value="">Select a shipping service</option>';shippingSelect.disabled=true}
- if(shippingStatus)shippingStatus.textContent="Get shipping rates for the current delivery details.";
+ if(shippingStatus)shippingStatus.textContent=fixedShipping?"Confirm shipping for these delivery details.":"Get shipping rates for the current delivery details.";
  if(checkoutSubmit)checkoutSubmit.disabled=true;
 }
 if(shippingButton){
@@ -187,11 +212,25 @@ if(shippingButton){
   if(!canCheckOutCart()||!isSupportedCheckoutCart(request.items)){shippingStatus.textContent="This cart is not available for online checkout.";return;}
   resetShippingSelection();
   const generation=shippingGeneration,fingerprint=shippingFingerprint();
-  shippingBusy=true;shippingButton.disabled=true;shippingStatus.textContent="Checking shipping services…";
+  shippingBusy=true;shippingButton.disabled=true;shippingStatus.textContent=fixedShipping?"Confirming shipping…":"Checking shipping services…";
   const rates=await getShippingRates({body:createShippingRateRequest({cart,customer:formCustomer(checkoutForm)})});
   shippingBusy=false;shippingButton.disabled=!commerceReady;
   if(generation!==shippingGeneration||fingerprint!==shippingFingerprint())return;
   if(rates.action==="rates"){
+   if(fixedShipping){
+     const rate=rates.payload.rates[0];
+     const preview=cartShipping(cart,products);
+     if(!preview||rate.subtotal!==preview.subtotal||rate.amount!==preview.amount){
+       shippingStatus.textContent="The cart price changed. Review your cart and confirm shipping again.";
+       await loadCatalog();
+       return;
+     }
+     shippingSelection={requestFingerprint:fingerprint,rates:[rate],rateId:rate.rate_id};
+     checkoutSubmit.disabled=!currentShippingRate();
+     shippingStatus.textContent="Standard shipping · "+shippingText(rate.amount)+" · "+money((rate.subtotal+rate.amount)/100)+" before tax";
+     checkoutStatus.textContent="";
+     return;
+   }
    shippingSelection={requestFingerprint:fingerprint,rates:rates.payload.rates,rateId:""};
    shippingSelect.innerHTML='<option value="">Select a shipping service</option>'+rates.payload.rates.map(rate=>`<option value="${escapeHtml(rate.rate_id)}">${escapeHtml(rate.carrier)} ${escapeHtml(rate.service)} — ${money(rate.amount/100)}</option>`).join("");
    shippingSelect.disabled=false;shippingStatus.textContent="Choose a shipping service. Rates may expire before checkout.";
@@ -259,11 +298,11 @@ async function handleCheckoutSubmit(event){
   if(!activeCheckoutAttempt){
    if(!canCheckOutCart()){resetShippingSelection();return;}
    const selectedRate=currentShippingRate();
-   if(!selectedRate){resetShippingSelection();checkoutStatus.textContent="Get current shipping rates and choose a service before checkout.";return;}
+   if(!selectedRate){resetShippingSelection();checkoutStatus.textContent=fixedShipping?"Confirm shipping before checkout.":"Get current shipping rates and choose a service before checkout.";return;}
    const request=createCheckoutRequest({cart,customer:formCustomer(checkoutForm),shippingRateId:selectedRate.rate_id});
    const errors=validateCheckoutRequest(request);showCheckoutErrors(errors);
    if(Object.keys(errors).length)return;
-   activeCheckoutAttempt=prepareCheckoutAttempt({request,hold:checkoutRecoveryHold,cartRevision:localStorage.getItem(checkoutStorageKey("cart-revision"))});
+   activeCheckoutAttempt=prepareCheckoutAttempt({request,shippingRate:selectedRate,hold:checkoutRecoveryHold,cartRevision:localStorage.getItem(checkoutStorageKey("cart-revision"))});
   }
   const attempt=activeCheckoutAttempt,request=attempt.request,key=attempt.key;
   try {saveCheckoutAttempt({storage:checkoutSession,holdStorage:localStorage,attempt});checkoutRecoveryHold=readCheckoutHold({storage:localStorage})}catch{checkoutStorageError=true;checkoutStatus.textContent="Your checkout could not be saved for safe retry. Please try again later.";return;}
@@ -272,10 +311,10 @@ async function handleCheckoutSubmit(event){
   checkoutSubmit.disabled=true;
   checkoutSubmit.textContent="Creating pending order…";
   checkoutStatus.textContent="Submitting your pending order.";
-  const result=await submitCheckout({config:COMMERCE_CONFIG,body:request,idempotencyKey:key});
+  const result=await submitCheckout({config:COMMERCE_CONFIG,body:request,idempotencyKey:key,shippingConfirmation:attempt.shippingConfirmation});
   checkoutBusy=false;
   for(const field of checkoutForm.elements)field.disabled=false;
-  if(shippingSelect)shippingSelect.disabled=!shippingSelection;
+  if(shippingSelect)shippingSelect.disabled=fixedShipping||!shippingSelection;
   checkoutSubmit.disabled=!currentShippingRate();
   checkoutSubmit.textContent="Create pending order";
   const message=result.payload?.error?.message||result.payload?.message;
@@ -338,7 +377,7 @@ async function handleCheckoutSubmit(event){
    setCheckoutOpen(false);
    await loadCatalog();
    if(cartDrawer){cartDrawer.classList.add("open");cartDrawer.setAttribute("aria-hidden","false")}
-  }else if(result.status===409 && result.payload?.error?.code==="PACKING_POLICY_REQUIRED"){
+  }else if(result.status===409 && ["PACKING_POLICY_REQUIRED","SHIPPING_REVIEW_REQUIRED"].includes(result.payload?.error?.code)){
    activeCheckoutAttempt={...attempt,packingReview:true};
    try{saveCheckoutAttempt({storage:checkoutSession,holdStorage:localStorage,attempt:activeCheckoutAttempt})}
    catch{checkoutStorageError=true}
@@ -349,7 +388,8 @@ async function handleCheckoutSubmit(event){
   }else if(result.action==="refresh-shipping"||result.action==="shipping-required"){
    clearActiveCheckoutAttempt();
    resetShippingSelection();
-   checkoutStatus.textContent="Your shipping rate is no longer available. Get current shipping rates and choose a service.";
+   checkoutStatus.textContent=fixedShipping?"Review your cart and confirm standard shipping again.":"Your shipping rate is no longer available. Get current shipping rates and choose a service.";
+   if(fixedShipping)await loadCatalog();
   }else if(result.action==="unsupported-cart"){
    checkoutStatus.textContent="This cart is not available for online checkout.";
   }else{

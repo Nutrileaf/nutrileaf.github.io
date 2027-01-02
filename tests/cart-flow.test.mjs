@@ -26,9 +26,12 @@ function storage(){
   return {get length(){return map.size},key:i=>[...map.keys()][i]??null,getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
 }
 const submit={preventDefault(){}};
-for(const mode of ['combined','packing-refusal','address-review','lost-hold','save-failure','missing-item','invalid-scope','order-review']){
+for(const mode of ['combined','subtotal','subtotal-free','packing-refusal','address-review','lost-hold','save-failure','missing-item','invalid-scope','order-review']){
   test('offline storefront callbacks · '+mode,async t=>{
-    const release=mode==='invalid-scope'?{...config,scope:{products:[]}}:config;
+    const fixed=mode.startsWith('subtotal'), free=mode==='subtotal-free';
+    const rateId=fixed?'nl-flat-v1-'+crypto.randomUUID():'ground';
+    const subtotal=free?7500:2100, shipping=free?0:fixed?699:535;
+    const release=fixed?{...config,shippingPricing:'subtotal-v1'}:mode==='invalid-scope'?{...config,scope:{products:[]}}:config;
     const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'cart-flow-'));
     const globals=['document','window','location','FormData','localStorage','sessionStorage','fetch'];
     const prior=globals.map(k=>[k,globalThis[k]]);
@@ -43,8 +46,10 @@ for(const mode of ['combined','packing-refusal','address-review','lost-hold','sa
     const load=file=>import(pathToFileURL(path.join(tmp,file)).href);
     const {selectionCartKey,checkoutStorageKey}=await load('commerce-config.js');
     const cartKey=selectionCartKey(), holdKey=checkoutStorageKey('checkout-hold');
-    const el=Object.fromEntries(('#products #cartCount #cartItems #cartTotal #cartButton #cartDrawer #closeCart #checkoutButton #checkoutForm #checkoutDialog #checkoutSubmit #closeCheckout #checkoutErrors #checkoutStatus #shippingRate #shippingStatus #shippingRatesButton #orderStatusForm #orderStatusResult .catalog-launch-note .checkout-notice').split(' ').map(k=>[k,elem()]));
+    const el=Object.fromEntries(('#products #cartCount #cartShipping #cartFee #cartBeforeTax #freeShippingNote #cartItems #cartTotal #cartButton #cartDrawer #closeCart #checkoutButton #checkoutForm #checkoutDialog #checkoutSubmit #closeCheckout #checkoutErrors #checkoutStatus #shippingRate #shippingStatus #shippingRatesButton #orderStatusForm #orderStatusResult .catalog-launch-note .checkout-notice').split(' ').map(k=>[k,elem()]));
     for(const k of ['.cart-panel .tiny','.cart-total span'])el[k]=elem();
+    const label=elem();
+    el['#shippingRate'].closest=()=>label;
     const stripe={...elem(),dataset:{paymentProvider:'STRIPE'}};
     el['#checkoutStatus'].querySelectorAll=selector=>selector==='[data-payment-provider]'?[stripe]:[];
     el['#orderStatusForm'].querySelector=()=>elem();
@@ -57,12 +62,14 @@ for(const mode of ['combined','packing-refusal','address-review','lost-hold','sa
       if(mode==='invalid-scope'){requests.push('unexpected');return Response.json({})}
       assert.equal(new URL(url).origin,testOrigin);
       const route=new URL(url).pathname;
-      if(route==='/products')return Response.json({products:catalog});
+      if(route==='/products')return Response.json({products:free?catalog.map(p=>p.id==='soap'?{...p,price:3300}:p):catalog});
       const body=JSON.parse(init.body);
       requests.push([route,body,init.headers['Idempotency-Key']]);
       if(route==='/checkout/shipping/rates'){
         if(mode==='packing-refusal'||mode==='address-review')return Response.json({error:{code:mode==='packing-refusal'?'PACKING_POLICY_REQUIRED':'SHIPPING_REVIEW_REQUIRED'},review:{resume_secret:'HIDDEN'}},{status:409});
-        return Response.json({rates:[{rate_id:'ground',amount:535,expires_at:Date.now()+300000,carrier:'USPS',service:'Ground',currency:'USD'}]});
+        if(fixed)return Response.json({rates:[{rate_id:rateId,amount:shipping,subtotal,
+          carrier:'NutriLeaf',service:'Standard shipping',currency:'USD',expires_at:Date.now()+300000}]});
+        return Response.json({rates:[{rate_id:rateId,amount:535,expires_at:Date.now()+300000,carrier:'USPS',service:'Ground',currency:'USD'}]});
       }
       if(route==='/checkout/orders'){
         if(mode==='order-review')return Response.json({error:{code:'PACKING_POLICY_REQUIRED'}},{status:409});
@@ -70,7 +77,7 @@ for(const mode of ['combined','packing-refusal','address-review','lost-hold','sa
           const write=localStorage.setItem;
           localStorage.setItem=(k,v)=>{if(k===holdKey)throw Error('offline failure');write(k,v)};
         }
-        return Response.json({order:{id:orderId,order_number:'MOCK',status:'PENDING',currency:'USD',subtotal:2100,tax:100,shipping:535,total:2735}},{status:201});
+        return Response.json({order:{id:orderId,order_number:'MOCK',status:'PENDING',currency:'USD',subtotal,tax:100,shipping,total:subtotal+shipping+100}},{status:201});
       }
       if(route==='/checkout/orders/'+orderId+'/payments')return Response.json({...body,redirect_url:hosted});
       if(route==='/checkout/orders/'+orderId+'/status')return Response.json({order:{number:'MOCK',message:'Example',status:paid?'PAID':'PENDING',fulfillment_ready:false}});
@@ -99,10 +106,18 @@ for(const mode of ['combined','packing-refusal','address-review','lost-hold','sa
     assert.equal(window.nutrileafAddToCart('soap',2),true);
     assert.equal(window.nutrileafAddToCart('balm'),true);
     assert.deepEqual(viewCart(),expected);
-    assert.equal(el['#cartTotal'].textContent,'$21.00');
+    assert.equal(el['#cartTotal'].textContent,free?'$75.00':'$21.00');
+    if(fixed){
+      assert.equal(el['#cartShipping'].hidden,false);
+      assert.equal(el['#cartFee'].textContent,free?'Free':'$6.99');
+      assert.equal(el['#cartBeforeTax'].textContent,free?'$75.00':'$27.99');
+      assert.match(el['#freeShippingNote'].textContent,free?/qualifies for free shipping/:/54[.]00/);
+      assert.equal(label.hidden,true);
+      assert.equal(el['#shippingRatesButton'].textContent,'Confirm shipping');
+    }
     const delivery=el['#shippingRatesButton'].events.click;
     const submitOrder=el['#checkoutForm'].events.submit;
-    const select=()=>{el['#shippingRate'].value='ground';el['#shippingRate'].events.change()};
+    const select=()=>{if(fixed)return;el['#shippingRate'].value='ground';el['#shippingRate'].events.change()};
     el['#cartButton'].onclick();el['#checkoutButton'].onclick();
     await delivery();
     if(mode==='packing-refusal'||mode==='address-review'){
@@ -110,13 +125,14 @@ for(const mode of ['combined','packing-refusal','address-review','lost-hold','sa
       assert.doesNotMatch(el['#shippingStatus'].textContent,/HIDDEN/);assert.equal(el['#checkoutSubmit'].disabled,true);
       await submitOrder(submit);assert.equal(requests.length,1);assert.deepEqual(viewCart(),expected);return;
     }
+    if(fixed)assert.match(el['#shippingStatus'].textContent,free?/Free/:/6[.]99/);
     select();assert.equal(el['#checkoutSubmit'].disabled,false);
     plus.events.click();assert.equal(el['#checkoutSubmit'].disabled,true);
     assert.equal(viewCart()[0].quantity,3);minus.events.click();assert.deepEqual(viewCart(),expected);
     await submitOrder(submit);assert.equal(requests.length,1);
     await delivery();select();await submitOrder(submit);
     assert.deepEqual(requests.map(x=>x[1].items),[expected,expected,expected]);
-    assert.equal(requests[2][1].shipping_rate_id,'ground');
+    assert.equal(requests[2][1].shipping_rate_id,rateId);
     if(mode==='order-review'){
       const {readCheckoutAttempt}=await load('checkout-state.js');
       const saved=readCheckoutAttempt({storage:sessionStorage});
@@ -129,7 +145,7 @@ for(const mode of ['combined','packing-refusal','address-review','lost-hold','sa
       assert.match(el['#checkoutStatus'].textContent,/safe payment/);
       assert.equal(stripe.events.click,undefined);assert.equal(redirects.length,0);return;
     }
-    assert.equal(el['#checkoutForm'].hidden,true);assert.match(el['#checkoutStatus'].innerHTML,/27\.35/);
+    assert.equal(el['#checkoutForm'].hidden,true);assert.match(el['#checkoutStatus'].innerHTML,free?/76[.]00/:fixed?/28[.]99/:/27[.]35/);
     if(mode==='lost-hold')localStorage.removeItem(holdKey);
     el['#checkoutStatus'].insertAdjacentHTML=()=>{};
     await stripe.events.click();
