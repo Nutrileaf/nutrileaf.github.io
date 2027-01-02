@@ -1,4 +1,5 @@
-import { COMMERCE_CONFIG, checkoutStorageKey, isSupportedCheckoutCart, ORDER_ID_PATTERN } from "./commerce-config.js";
+import { standardShipping } from "./shipping-rates.js";
+import { selectionEnabled, selectionCartKey, COMMERCE_CONFIG, checkoutStorageKey, isSupportedCheckoutCart, ORDER_ID_PATTERN } from "./commerce-config.js";
 
 function cleanText(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -69,12 +70,27 @@ export function normalizeCheckoutOrder(order) {
   return Object.fromEntries(["id", "order_number", "status", "currency", "subtotal", "tax", "shipping", "total"].map(key => [key, order[key]]));
 }
 
-export function prepareCheckoutAttempt({ request, stored = null, hold = null, cartRevision, uuid = () => crypto.randomUUID() }) {
+export function prepareCheckoutAttempt({ request, shippingRate, stored = null, hold = null, cartRevision, uuid = () => crypto.randomUUID() }) {
   // An unknown or pending server effect must be resolved using the original
   // request and identity, including its original shipping rate.
   if (stored) return stored;
   if (hold) throw new Error("Previous checkout requires reconciliation");
-  return { request, fingerprint: checkoutFingerprint(request), key: `checkout-${uuid()}`, cartRevision };
+  const attempt = { request, fingerprint: checkoutFingerprint(request), key: `checkout-${uuid()}`, cartRevision };
+  if (request.shipping_rate_id?.startsWith("nl-flat-v1-")) {
+    if (shippingRate?.rate_id !== request.shipping_rate_id) throw new Error("Confirm shipping for this order");
+    attempt.shippingConfirmation = confirmedShipping(shippingRate);
+  }
+  return attempt;
+}
+
+// The customer-approved cents stay in this tab, separate from the API request.
+function confirmedShipping(rate, order) {
+  const amount = standardShipping(rate?.subtotal);
+  if (amount === null || amount !== rate.amount ||
+      (order && (order.subtotal !== rate.subtotal || order.shipping !== amount))) {
+    throw new Error("Saved shipping charge requires review");
+  }
+  return { subtotal: rate.subtotal, amount };
 }
 
 export function readCheckoutHold({ storage, config = COMMERCE_CONFIG }) {
@@ -91,7 +107,12 @@ export function readCheckoutHold({ storage, config = COMMERCE_CONFIG }) {
     }
     if (!Number.isSafeInteger(storage.length) || storage.length < 0 || typeof storage.key !== "function") throw new Error("Legacy TEST storage requires reconciliation");
     for (let index = 0; index < storage.length; index++) {
-      if (storage.key(index)?.startsWith("nutrileaf-payment-operation:")) return { key: null, orderId: null, legacy: true };
+      const key = storage.key(index);
+      if (key?.startsWith("nutrileaf-payment-operation:")) return { key: null, orderId: null, legacy: true };
+      if (key !== storageKey && key?.startsWith("nutrileaf:test:") && key.endsWith(":checkout-hold") &&
+          (selectionEnabled(config) || key.startsWith("nutrileaf:test:selection:"))) {
+        throw new Error("Previous TEST checkout requires reconciliation");
+      }
     }
   }
   const raw = storage.getItem(storageKey);
@@ -116,18 +137,31 @@ export function clearLegacyPersonalCheckoutState(storage) {
 }
 
 export function readCheckoutAttempt({ storage, config = COMMERCE_CONFIG }) {
+  return readStoredAttempt(storage, config, false);
+}
+
+// Only a verified terminal status may reconcile an order whose original items
+// have since left the TEST list. A transport always uses the current limits.
+function readStoredAttempt(storage, config, terminal) {
   const storageKey = checkoutStorageKey("checkout-attempt", config);
   if (!storageKey) return null;
   const raw = storage.getItem(storageKey);
   if (!raw) return null;
   const attempt = JSON.parse(raw);
+  const items = attempt?.request?.items;
+  const previousSelection = terminal && selectionEnabled(config) && attempt?.order && Array.isArray(items) &&
+    items.length >= 1 && items.length <= 50 && items.every(item => item?.quantity <= 99) &&
+    checkoutFingerprint(normalizeCart(items)) === checkoutFingerprint(items);
   if (!attempt || typeof attempt.key !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(attempt.key) ||
-      !isSupportedCheckoutCart(attempt.request?.items, config) || !cleanText(attempt.request?.shipping_rate_id) ||
+      (!previousSelection && !isSupportedCheckoutCart(items, config)) || !cleanText(attempt.request?.shipping_rate_id) ||
       typeof attempt.request?.customer?.email !== "string" || typeof attempt.cartRevision !== "string" || !attempt.cartRevision ||
       attempt.fingerprint !== checkoutFingerprint(attempt.request) || (attempt.order && !normalizeCheckoutOrder(attempt.order))) {
     throw new Error("Saved checkout requires review");
   }
   return { request: attempt.request, fingerprint: attempt.fingerprint, key: attempt.key, cartRevision: attempt.cartRevision,
+    ...(attempt.request.shipping_rate_id.startsWith("nl-flat-v1-")
+      ? { shippingConfirmation: confirmedShipping(attempt.shippingConfirmation, attempt.order) } : {}),
+    ...(attempt.packingReview === true ? { packingReview: true } : {}),
     ...(attempt.order ? { order: normalizeCheckoutOrder(attempt.order) } : {}) };
 }
 
@@ -136,6 +170,7 @@ export function saveCheckoutAttempt({ storage, holdStorage = storage, config = C
   if (!storageKey) return false;
   const priorHold = readCheckoutHold({ storage: holdStorage, config });
   if (priorHold && (priorHold.legacy || priorHold.key !== attempt.key)) throw new Error("Previous checkout requires reconciliation");
+  if (priorHold?.orderId && priorHold.orderId !== attempt.order?.id) throw new Error("Saved order identity changed");
   storage.setItem(storageKey, JSON.stringify(attempt));
   holdStorage.setItem(checkoutStorageKey("checkout-hold", config), JSON.stringify({ key: attempt.key, orderId: attempt.order?.id || priorHold?.orderId || null }));
   return true;
@@ -167,16 +202,17 @@ export function clearCompletedCheckout({ storage, cartStorage = storage, holdSto
   const terminal = ["CANCELLED", "FAILED", "REFUNDED"].includes(publicOrder?.status);
   if (statusResult?.action !== "status" || statusResult.status !== 200 || (!paid && !terminal)) return false;
   try {
-    const attempt = readCheckoutAttempt({ storage, config });
+    const attempt = readStoredAttempt(storage, config, true);
     const hold = readCheckoutHold({ storage: holdStorage, config });
     const knownAttempt = attempt?.order?.id === orderId && attempt.order.order_number === publicOrder.number;
+    if (selectionEnabled(config) && attempt && (!holdMatchesAttempt(hold, attempt) || hold.orderId !== orderId)) return false;
     if (attempt?.order ? !knownAttempt : !hold || hold.legacy || hold.orderId !== orderId) return false;
     const ownsHold = !hold || (attempt ? holdMatchesAttempt(hold, attempt) : hold.orderId === orderId);
     const revisionKey = checkoutStorageKey("cart-revision", config);
-    const currentCart = normalizeCart(JSON.parse(cartStorage.getItem("nutrileaf-cart-v2") || "[]"));
+    const currentCart = normalizeCart(JSON.parse(cartStorage.getItem(selectionCartKey(config)) || "[]"));
     const clearCart = paid && knownAttempt && ownsHold && cartStorage.getItem(revisionKey) === attempt.cartRevision &&
       checkoutFingerprint(currentCart) === checkoutFingerprint(attempt.request.items);
-    if (clearCart) { cartStorage.setItem("nutrileaf-cart-v2", "[]"); cartStorage.removeItem(revisionKey); }
+    if (clearCart) { cartStorage.setItem(selectionCartKey(config), "[]"); cartStorage.removeItem(revisionKey); }
     for (const name of ["checkout-attempt", "checkout-draft", `payment-operation:${orderId}`]) storage.removeItem(checkoutStorageKey(name, config));
     if (ownsHold) removeMatchingCheckoutHold({ storage: holdStorage, config, expected: hold });
     return clearCart;

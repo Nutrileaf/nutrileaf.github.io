@@ -1,3 +1,5 @@
+import { selectionEnabled } from "./commerce-config.js";
+
 export const CATALOG_API_BASE = "https://nutrileaf-catalog-prod.adam-d-may-20.workers.dev";
 export const LEGACY_TEST_API_BASE = "https://nutrileaf-api.adam-d-may-20.workers.dev";
 
@@ -58,7 +60,9 @@ function disablePurchaseControls(root) {
   }
 }
 
-export function installCatalogLaunch(win = window, doc = document) {
+export function installCatalogLaunch(win = window, doc = document, config) {
+  // The catalog adapter must never rewrite TEST reads to production.
+  if (selectionEnabled(config)) return null;
   const nativeFetch = win.fetch.bind(win);
   win.fetch = (input, init) => catalogLaunchFetch(nativeFetch, input, init);
 

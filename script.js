@@ -4,55 +4,117 @@ import { createPaymentController, paymentRecoveryFeedback } from "./payment-init
 import { trackAddToCart, trackBeginCheckout } from "./analytics.js";
 import { normalizeProductAvailability, isProductPurchasable, resolveProductImage, reconcileUnavailableCartItems } from "./p23-storefront-compat.js";
 import { CATALOG_API_BASE } from "./p27-catalog-launch.js";
-import { COMMERCE_CONFIG, commerceApiBase, isSupportedCheckoutCart, checkoutStorageKey } from "./commerce-config.js";
+import { selectionEnabled, selectionLimit, selectionCartKey, COMMERCE_CONFIG, commerceApiBase, isSupportedCheckoutCart, checkoutStorageKey } from "./commerce-config.js";
+
+import { cartShipping, subtotalShippingEnabled, FREE_SHIPPING_THRESHOLD_CENTS, STANDARD_SHIPPING_CENTS } from "./shipping-rates.js";
 
 const products=[];
-try{clearLegacyPersonalCheckoutState(localStorage)}catch{}
+const fixedShipping=subtotalShippingEnabled();
+const shippingText=amount=>amount===0?"Free":money(amount/100);
+const customerSelection = selectionEnabled();
+const productionStore=COMMERCE_CONFIG.environment==="production" && !Object.hasOwn(COMMERCE_CONFIG.scope ?? {}, "products");
+const cartKey = customerSelection ? selectionCartKey() : productionStore ? "nutrileaf-cart-v2" : null;
 let cart=[];
-try { cart=JSON.parse(localStorage.getItem("nutrileaf-cart-v2")||"[]"); } catch { cart=[]; }
-cart=normalizeCart(cart);
-localStorage.setItem("nutrileaf-cart-v2",JSON.stringify(cart));
-if(localStorage.getItem("nutrileaf-cart")){
+if(cartKey){
+ try{clearLegacyPersonalCheckoutState(localStorage)}catch{}
+ try { cart=JSON.parse(localStorage.getItem(cartKey)||"[]"); } catch { cart=[]; }
+ cart=normalizeCart(cart);
+ if(productionStore)localStorage.setItem(cartKey,JSON.stringify(cart));
+}
+if(productionStore && localStorage.getItem("nutrileaf-cart")){
  localStorage.removeItem("nutrileaf-cart");
  localStorage.setItem("nutrileaf-cart-refresh","1");
 }
 const API_BASE=CATALOG_API_BASE;
-const commerceReady=Boolean(commerceApiBase());
+const productOrigin = customerSelection ? commerceApiBase() : productionStore ? API_BASE : null;
+function selectionImage(product){
+  const image=resolveProductImage(product,productOrigin);
+  if(!image) return null;
+  try {
+    const url=new URL(image, productOrigin);
+    return url.origin===productOrigin && !url.username && !url.password ? url.href : null;
+  } catch {return null}
+}
+const commerceReady=Boolean(cartKey && commerceApiBase());
 const $=s=>document.querySelector(s);
 function money(n){return "$"+n.toFixed(2)}
 function escapeHtml(value){return String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]))}
 async function loadCatalog(){
+ if(!productOrigin)return false;
  try {
-  const response=await fetch(`${API_BASE}/products`);
+  const response=await fetch(`${productOrigin}/products`, {credentials:"omit", redirect:"error"});
   if(!response.ok) throw new Error("Catalog unavailable");
   const payload=await response.json();
-  products.splice(0,products.length,...normalizeCatalog(payload.products).map(p=>({...p,type:p.category||"Other",desc:p.description||"",price:Number(p.price)/100,symbol:"✿",availability:normalizeProductAvailability(p),image:resolveProductImage(p,API_BASE)})));
+  if(customerSelection && !Array.isArray(payload?.products)) throw new Error("Catalog unavailable");
+  products.splice(0,products.length,...normalizeCatalog(payload.products).map(p=>({...p,type:p.category||"Other",desc:p.description||"",priceCents:p.price,price:Number(p.price)/100,symbol:"✿",availability:normalizeProductAvailability(p),image:customerSelection ? selectionImage(p) : resolveProductImage(p,API_BASE)})));
   const priorCart=JSON.stringify(cart);
-  cart=cart.filter(item=>products.some(product=>String(product.id)===item.product_id));
+  if(!customerSelection) cart=cart.filter(item=>products.some(product=>String(product.id)===item.product_id));
   if(commerceReady&&priorCart!==JSON.stringify(cart))localStorage.setItem(checkoutStorageKey("cart-revision"),crypto.randomUUID());
-  localStorage.setItem("nutrileaf-cart-v2",JSON.stringify(cart));
+  if(!customerSelection) localStorage.setItem(cartKey,JSON.stringify(cart));
   if($("#products"))renderProducts();renderCart();
-  if(checkoutButton)checkoutButton.disabled=!commerceReady||(!hasSavedCheckout()&&!isSupportedCheckoutCart(cart));
+  if(checkoutButton)checkoutButton.disabled=!commerceReady||(!hasSavedCheckout()&&!canCheckOutCart());
   if(checkoutSubmit)checkoutSubmit.disabled=!commerceReady||!currentShippingRate();
-  if(localStorage.getItem("nutrileaf-cart-refresh")){localStorage.removeItem("nutrileaf-cart-refresh");toast("Your cart was refreshed to use the current catalog.")}
+  if(!customerSelection && localStorage.getItem("nutrileaf-cart-refresh")){localStorage.removeItem("nutrileaf-cart-refresh");toast("Your cart was refreshed to use the current catalog.")}
   return true;
  } catch { toast("Catalog is unavailable. Checkout is disabled."); if(checkoutButton)checkoutButton.disabled=!commerceReady||!hasSavedCheckout();if(checkoutSubmit)checkoutSubmit.disabled=true;return false; }
 }
 
 function renderProducts(filter="All"){
  const list=filter==="All"?products:products.filter(p=>p.type===filter);
- $("#products").innerHTML=list.map(p=>{const purchasable=isProductPurchasable(p);const availability=normalizeProductAvailability(p);const addLabel=purchasable?"Add to cart":availability==="SOLD_OUT"?"Sold out":"Unavailable";return `<article class="product" data-product-id="${escapeHtml(p.id)}"><div class="product-photo">${p.image?`<img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" loading="lazy">`:p.symbol}</div><div class="product-info"><span class="tag">${escapeHtml(p.type)}</span><h3>${escapeHtml(p.name)}</h3><p>${escapeHtml(p.desc)}</p><div class="product-row"><span class="price">${money(p.price)}</span><button class="add" type="button" data-add-product="${escapeHtml(p.id)}" ${purchasable?"":'disabled aria-disabled="true"'}>${addLabel}</button></div></div></article>`}).join("");
- $("#products").querySelectorAll("[data-add-product]").forEach(button=>button.addEventListener("click",()=>addToCart(button.dataset.addProduct)));
+ $("#products").innerHTML=list.map(p=>{const purchasable=isProductPurchasable(p) && (!customerSelection || selectionLimit(p.id)>0);const availability=normalizeProductAvailability(p);const addLabel=purchasable?"Add to cart":availability==="SOLD_OUT"?"Sold out":"Unavailable";return `<article class="product" data-product-id="${escapeHtml(p.id)}"><div class="product-photo">${p.image?`<img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" loading="lazy">`:p.symbol}</div><div class="product-info"><span class="tag">${escapeHtml(p.type)}</span><h3>${escapeHtml(p.name)}</h3><p>${escapeHtml(p.desc)}</p><div class="product-row"><span class="price">${money(p.price)}</span><button class="add" type="button" data-add-product="${escapeHtml(p.id)}" ${purchasable?"":'disabled aria-disabled="true"'}>${addLabel}</button></div></div></article>`}).join("");
+ $("#products").querySelectorAll("[data-add-product]").forEach(button=>button.addEventListener("click",()=>{
+   if(!addToCart(button.dataset.addProduct) && customerSelection) toast("Check the available quantity in your cart.");
+ }));
 }
 function analyticsItem(p,quantity=1){return {item_id:String(p.sku||p.id),item_name:String(p.name||""),price:Number(p.price),quantity}}
-function addToCart(id,quantity=1){const p=products.find(x=>String(x.id)===String(id));if(!p||!isProductPurchasable(p)||!commerceReady||!isSupportedCheckoutCart(normalizeCart([...cart,{product_id:String(id),quantity}])))return false;const item=cart.find(x=>x.product_id===String(id));item?item.quantity+=quantity:cart.push({product_id:String(id),quantity});trackAddToCart({currency:"USD",item:analyticsItem(p,quantity)});save();toast(`${quantity} × ${p.name} added to cart`);return true}
-function save(){cart=normalizeCart(cart);localStorage.setItem("nutrileaf-cart-v2",JSON.stringify(cart));if(commerceReady)localStorage.setItem(checkoutStorageKey("cart-revision"),crypto.randomUUID());resetShippingSelection();renderCart();if(checkoutButton)checkoutButton.disabled=!commerceReady||(!hasSavedCheckout()&&(products.length===0||!isSupportedCheckoutCart(cart)))}
+function addToCart(id,quantity=1){const p=products.find(x=>String(x.id)===String(id));if(!p||!isProductPurchasable(p)||!Number.isInteger(quantity)||quantity<1||!commerceReady||!isSupportedCheckoutCart(normalizeCart([...cart,{product_id:String(id),quantity}])))return false;const item=cart.find(x=>x.product_id===String(id));item?item.quantity+=quantity:cart.push({product_id:String(id),quantity});trackAddToCart({currency:"USD",item:analyticsItem(p,quantity)});save();toast(`${quantity} × ${p.name} added to cart`);return true}
+function save(){cart=normalizeCart(cart);localStorage.setItem(cartKey,JSON.stringify(cart));if(commerceReady)localStorage.setItem(checkoutStorageKey("cart-revision"),crypto.randomUUID());resetShippingSelection();renderCart();if(checkoutButton)checkoutButton.disabled=!commerceReady||(!hasSavedCheckout()&&(products.length===0||!canCheckOutCart()))}
+function canCheckOutCart(){
+  return isSupportedCheckoutCart(cart) && (!customerSelection || cart.every(item =>
+    products.some(product => product.id === item.product_id && isProductPurchasable(product))));
+}
+function availabilityNotice(item, product){
+  if(!customerSelection) return "";
+  if(!product || !isProductPurchasable(product) || !selectionLimit(item.product_id)) return '<p class="checkout-errors">Unavailable. Remove this item to continue.</p>';
+  if(item.quantity > selectionLimit(item.product_id)) return '<p class="checkout-errors">Reduce this quantity to continue.</p>';
+  return "";
+}
+function quantityControls(item, product){
+  if(!customerSelection || !product) return "";
+  const id=escapeHtml(item.product_id), name=escapeHtml(product.name);
+  const disableIncrease=!isProductPurchasable(product) || item.quantity >= selectionLimit(item.product_id);
+  return `<div class="cart-quantity">
+    <button type="button" data-decrease="${id}" aria-label="Decrease ${name} quantity" ${item.quantity<=1?"disabled":""}>−</button>
+    <span>${item.quantity}</span>
+    <button type="button" data-increase="${id}" aria-label="Increase ${name} quantity" ${disableIncrease?"disabled":""}>+</button>
+  </div>`;
+}
 function renderCart(){
  const cartCount=$("#cartCount"),cartItems=$("#cartItems"),cartTotal=$("#cartTotal");
  if(!cartCount||!cartItems||!cartTotal)return;
  cartCount.textContent=cart.reduce((s,x)=>s+x.quantity,0);
- cartItems.innerHTML=cart.length?cart.map(x=>{const product=products.find(p=>String(p.id)===x.product_id);return `<div class="cart-item"><div><strong>${escapeHtml(product?.name||"Unavailable product")}</strong><div>${x.quantity} × ${money(product?.price||0)}</div></div><button class="remove" type="button" data-remove-product="${escapeHtml(x.product_id)}">Remove</button></div>`}).join(""):"<p>Your cart is empty.</p>";
+ cartItems.innerHTML=cart.length?cart.map(x=>{const product=products.find(p=>String(p.id)===x.product_id);return `<div class="cart-item"><div><strong>${escapeHtml(product?.name||"Unavailable product")}</strong><div>${product?`${x.quantity} × ${money(product.price)}`:`Quantity ${x.quantity}`}</div>${availabilityNotice(x,product)}${quantityControls(x,product)}</div><button class="remove" type="button" data-remove-product="${escapeHtml(x.product_id)}">Remove</button></div>`}).join(""):"<p>Your cart is empty.</p>";
  cartItems.querySelectorAll("[data-remove-product]").forEach(button=>button.addEventListener("click",()=>removeItem(button.dataset.removeProduct)));
+ cartItems.querySelectorAll("[data-increase]").forEach(button=>button.addEventListener("click",()=>addToCart(button.dataset.increase)));
+ cartItems.querySelectorAll("[data-decrease]").forEach(button=>button.addEventListener("click",()=>{
+   const item=cart.find(row=>row.product_id===button.dataset.decrease);
+   if(item && item.quantity>1){item.quantity--;save()}
+ }));
+ if(fixedShipping){
+   const summary=canCheckOutCart()?cartShipping(cart,products):null;
+   $("#cartShipping").hidden=!summary;
+   if(summary){
+     cartTotal.textContent=money(summary.subtotal/100);
+     $("#cartFee").textContent=shippingText(summary.amount);
+     $("#cartBeforeTax").textContent=money((summary.subtotal+summary.amount)/100);
+     $("#freeShippingNote").textContent=summary.remaining
+       ? "Add "+money(summary.remaining/100)+" more for free shipping."
+       : "Your order qualifies for free shipping.";
+     return;
+   }
+   if(cart.length){cartTotal.textContent="Check items";checkoutButton.disabled=true;return}
+ }
+ if(customerSelection && cart.length && !canCheckOutCart()){cartTotal.textContent="Check items";return}
  cartTotal.textContent=money(cart.reduce((s,x)=>s+(((products.find(p=>String(p.id)===x.product_id)||{}).price||0)*x.quantity),0));
 }
 function removeItem(id){cart=cart.filter(x=>x.product_id!==String(id));save()}
@@ -69,7 +131,7 @@ document.querySelectorAll(".categories a").forEach(a=>a.addEventListener("click"
 const cartButton=$("#cartButton"),closeCart=$("#closeCart"),cartDrawer=$("#cartDrawer"),checkoutButton=$("#checkoutButton");
 if(cartButton&&cartDrawer)cartButton.onclick=()=>{cartDrawer.classList.add("open");cartDrawer.setAttribute("aria-hidden","false")};
 const cartQuery=new URLSearchParams(location.search);
-if(cartQuery.get("openCart")==="1" && cartDrawer){
+if(customerSelection && cartQuery.get("openCart")==="1" && cartDrawer){
   cartDrawer.classList.add("open");
   cartDrawer.setAttribute("aria-hidden","false");
 }
@@ -77,6 +139,25 @@ if(closeCart&&cartDrawer)closeCart.onclick=()=>{cartDrawer.classList.remove("ope
 if(cartDrawer&&closeCart)cartDrawer.addEventListener("click",e=>{if(e.target.id==="cartDrawer")closeCart.click()});
 const checkoutDialog=$("#checkoutDialog"),closeCheckout=$("#closeCheckout"),checkoutForm=$("#checkoutForm"),checkoutSubmit=$("#checkoutSubmit"),checkoutErrors=$("#checkoutErrors"),checkoutStatus=$("#checkoutStatus");
 const shippingButton=$("#shippingRatesButton"),shippingSelect=$("#shippingRate"),shippingStatus=$("#shippingStatus");
+if(customerSelection && cartButton && cartDrawer && checkoutDialog){
+  cartButton.hidden=cartDrawer.hidden=checkoutDialog.hidden=false;
+  cartButton.removeAttribute("aria-hidden");
+  for(const control of [cartButton,closeCart,checkoutButton,closeCheckout,shippingButton,shippingSelect,checkoutSubmit]){
+    control?.removeAttribute("tabindex");
+  }
+  $(".catalog-launch-note").textContent="Test store · Use sample details only.";
+  $(".cart-total span").textContent="Subtotal";
+  $(".cart-panel .tiny").textContent="Shipping and tax are calculated before payment.";
+  $(".checkout-notice").textContent="Choose your shipping service and review the total before payment.";
+  shippingStatus.textContent="Enter your delivery details to see shipping options.";
+  if(fixedShipping){
+    $(".cart-panel .tiny").textContent=`Standard shipping is free on orders of ${money(FREE_SHIPPING_THRESHOLD_CENTS/100)} or more and ${money(STANDARD_SHIPPING_CENTS/100)} on smaller orders. Tax is calculated at checkout.`;
+    $(".checkout-notice").textContent="Confirm standard shipping, then review your total before payment.";
+    shippingSelect.closest("label").hidden=true;
+    shippingButton.textContent="Confirm shipping";
+    shippingStatus.textContent="Enter your delivery details to confirm shipping.";
+  }
+}
 let shippingSelection=null,shippingGeneration=0,shippingBusy=false,checkoutBusy=false;
 let activeCheckoutAttempt=null,checkoutRecoveryHold=null,checkoutSession=null,checkoutStorageError=false;
 if(commerceReady){
@@ -100,11 +181,15 @@ function clearActiveCheckoutAttempt(){
 function showCheckoutRecoveryHold(){
  checkoutForm.hidden=true;
  const statusLink=checkoutRecoveryHold?.orderId?`<p><a href="confirmation.html?order_id=${encodeURIComponent(checkoutRecoveryHold.orderId)}">Check this order's status</a></p>`:"";
- const reference=checkoutRecoveryHold?.key?` Reference: ${escapeHtml(checkoutRecoveryHold.key)}.`:"";
+ const reference=!customerSelection && checkoutRecoveryHold?.key?` Reference: ${escapeHtml(checkoutRecoveryHold.key)}.`:"";
  checkoutStatus.innerHTML=`<p>A previous checkout needs verification before another checkout can begin. Please check its order status or contact the store.${reference}</p>${statusLink}`;
 }
 function showSavedCheckout(message="A saved checkout is awaiting confirmation. Resume it with its original delivery details and shipping selection."){
  checkoutForm.hidden=true;
+ if(activeCheckoutAttempt?.packingReview){
+   checkoutStatus.textContent="This package needs store review. Your cart is saved. Contact the store before retrying.";
+   return;
+ }
  const statusLink=activeCheckoutAttempt?.order?`<p><a href="confirmation.html?order_id=${encodeURIComponent(activeCheckoutAttempt.order.id)}">Check this order's status</a></p>`:"";
  checkoutStatus.innerHTML=`<p>${escapeHtml(message)}</p><button class="button" type="button" data-resume-checkout>Resume saved checkout</button>${statusLink}`;
  checkoutStatus.querySelector("[data-resume-checkout]").addEventListener("click",()=>handleCheckoutSubmit({preventDefault(){}}));
@@ -114,7 +199,7 @@ function currentShippingRate(){return checkoutForm?selectedShippingRate(shipping
 function resetShippingSelection(){
  shippingGeneration++;shippingSelection=null;
  if(shippingSelect){shippingSelect.innerHTML='<option value="">Select a shipping service</option>';shippingSelect.disabled=true}
- if(shippingStatus)shippingStatus.textContent="Get shipping rates for the current delivery details.";
+ if(shippingStatus)shippingStatus.textContent=fixedShipping?"Confirm shipping for these delivery details.":"Get shipping rates for the current delivery details.";
  if(checkoutSubmit)checkoutSubmit.disabled=true;
 }
 if(shippingButton){
@@ -124,18 +209,34 @@ if(shippingButton){
   const request=createCheckoutRequest({cart,customer:formCustomer(checkoutForm)});
   const errors=validateCheckoutRequest(request);showCheckoutErrors(errors);
   if(Object.keys(errors).length)return;
-  if(!isSupportedCheckoutCart(request.items)){shippingStatus.textContent="This cart is not available for online checkout.";return;}
+  if(!canCheckOutCart()||!isSupportedCheckoutCart(request.items)){shippingStatus.textContent="This cart is not available for online checkout.";return;}
   resetShippingSelection();
   const generation=shippingGeneration,fingerprint=shippingFingerprint();
-  shippingBusy=true;shippingButton.disabled=true;shippingStatus.textContent="Checking shipping services…";
+  shippingBusy=true;shippingButton.disabled=true;shippingStatus.textContent=fixedShipping?"Confirming shipping…":"Checking shipping services…";
   const rates=await getShippingRates({body:createShippingRateRequest({cart,customer:formCustomer(checkoutForm)})});
   shippingBusy=false;shippingButton.disabled=!commerceReady;
   if(generation!==shippingGeneration||fingerprint!==shippingFingerprint())return;
   if(rates.action==="rates"){
+   if(fixedShipping){
+     const rate=rates.payload.rates[0];
+     const preview=cartShipping(cart,products);
+     if(!preview||rate.subtotal!==preview.subtotal||rate.amount!==preview.amount){
+       shippingStatus.textContent="The cart price changed. Review your cart and confirm shipping again.";
+       await loadCatalog();
+       return;
+     }
+     shippingSelection={requestFingerprint:fingerprint,rates:[rate],rateId:rate.rate_id};
+     checkoutSubmit.disabled=!currentShippingRate();
+     shippingStatus.textContent="Standard shipping · "+shippingText(rate.amount)+" · "+money((rate.subtotal+rate.amount)/100)+" before tax";
+     checkoutStatus.textContent="";
+     return;
+   }
    shippingSelection={requestFingerprint:fingerprint,rates:rates.payload.rates,rateId:""};
    shippingSelect.innerHTML='<option value="">Select a shipping service</option>'+rates.payload.rates.map(rate=>`<option value="${escapeHtml(rate.rate_id)}">${escapeHtml(rate.carrier)} ${escapeHtml(rate.service)} — ${money(rate.amount/100)}</option>`).join("");
    shippingSelect.disabled=false;shippingStatus.textContent="Choose a shipping service. Rates may expire before checkout.";
-  }else shippingStatus.textContent=rates.action==="review-required"?"Shipping needs store review before checkout. Please contact the store.":"Shipping is temporarily unavailable. Check your details and try again.";
+  }else if(rates.action==="packing-required"){
+    shippingStatus.textContent="We can’t quote shipping for these items together. Your cart is saved. Adjust the quantities or contact the store.";
+   }else shippingStatus.textContent=rates.action==="review-required"?"Shipping needs store review before checkout. Please contact the store.":"Shipping is temporarily unavailable. Check your details and try again.";
  });
 }
 if(shippingSelect)shippingSelect.addEventListener("change",()=>{
@@ -176,7 +277,7 @@ if(checkoutButton)checkoutButton.onclick=()=>{
  if(!commerceReady)return;
  if(activeCheckoutAttempt){showSavedCheckout();setCheckoutOpen(true);return;}
  if(checkoutRecoveryHold||checkoutStorageError){showCheckoutRecoveryHold();setCheckoutOpen(true);return;}
- if(!cart.length){toast("Your cart is empty");return}
+ if(!canCheckOutCart()){toast("Check the items in your cart.");return}
  if(checkoutForm?.hidden){checkoutForm.hidden=false;checkoutForm.reset();checkoutStatus.textContent="";showCheckoutErrors({})}
  setCheckoutOpen(true);
 };
@@ -193,13 +294,15 @@ async function handleCheckoutSubmit(event){
   if(checkoutStorageError){checkoutStatus.textContent="Your saved checkout could not be accessed. Please contact the store before starting another checkout.";return;}
   if(!activeCheckoutAttempt&&checkoutRecoveryHold){showCheckoutRecoveryHold();return;}
   if(checkoutBusy)return;
+  if(activeCheckoutAttempt?.packingReview){showSavedCheckout();return;}
   if(!activeCheckoutAttempt){
+   if(!canCheckOutCart()){resetShippingSelection();return;}
    const selectedRate=currentShippingRate();
-   if(!selectedRate){resetShippingSelection();checkoutStatus.textContent="Get current shipping rates and choose a service before checkout.";return;}
+   if(!selectedRate){resetShippingSelection();checkoutStatus.textContent=fixedShipping?"Confirm shipping before checkout.":"Get current shipping rates and choose a service before checkout.";return;}
    const request=createCheckoutRequest({cart,customer:formCustomer(checkoutForm),shippingRateId:selectedRate.rate_id});
    const errors=validateCheckoutRequest(request);showCheckoutErrors(errors);
    if(Object.keys(errors).length)return;
-   activeCheckoutAttempt=prepareCheckoutAttempt({request,hold:checkoutRecoveryHold,cartRevision:localStorage.getItem(checkoutStorageKey("cart-revision"))});
+   activeCheckoutAttempt=prepareCheckoutAttempt({request,shippingRate:selectedRate,hold:checkoutRecoveryHold,cartRevision:localStorage.getItem(checkoutStorageKey("cart-revision"))});
   }
   const attempt=activeCheckoutAttempt,request=attempt.request,key=attempt.key;
   try {saveCheckoutAttempt({storage:checkoutSession,holdStorage:localStorage,attempt});checkoutRecoveryHold=readCheckoutHold({storage:localStorage})}catch{checkoutStorageError=true;checkoutStatus.textContent="Your checkout could not be saved for safe retry. Please try again later.";return;}
@@ -208,10 +311,10 @@ async function handleCheckoutSubmit(event){
   checkoutSubmit.disabled=true;
   checkoutSubmit.textContent="Creating pending order…";
   checkoutStatus.textContent="Submitting your pending order.";
-  const result=await submitCheckout({config:COMMERCE_CONFIG,body:request,idempotencyKey:key});
+  const result=await submitCheckout({config:COMMERCE_CONFIG,body:request,idempotencyKey:key,shippingConfirmation:attempt.shippingConfirmation});
   checkoutBusy=false;
   for(const field of checkoutForm.elements)field.disabled=false;
-  if(shippingSelect)shippingSelect.disabled=!shippingSelection;
+  if(shippingSelect)shippingSelect.disabled=fixedShipping||!shippingSelection;
   checkoutSubmit.disabled=!currentShippingRate();
   checkoutSubmit.textContent="Create pending order";
   const message=result.payload?.error?.message||result.payload?.message;
@@ -219,10 +322,16 @@ async function handleCheckoutSubmit(event){
    const order=result.payload?.order||{};
    activeCheckoutAttempt={...attempt,order};
    try{saveCheckoutAttempt({storage:checkoutSession,holdStorage:localStorage,attempt:activeCheckoutAttempt});checkoutRecoveryHold=readCheckoutHold({storage:localStorage})}catch{checkoutStorageError=true}
+   if(customerSelection && (checkoutStorageError || checkoutRecoveryHold?.orderId!==order.id || checkoutRecoveryHold?.key!==attempt.key)){
+     checkoutForm.hidden=true;
+     checkoutStatus.textContent="We couldn’t save your order for safe payment. Contact the store before trying again.";
+     return;
+   }
    const items=cart.map(x=>{const product=products.find(p=>String(p.id)===x.product_id);return product?analyticsItem(product,x.quantity):null}).filter(Boolean);
    trackBeginCheckout({currency:String(order.currency||"USD"),value:Number(order.total||0)/100,items});
    checkoutForm.hidden=true;
    checkoutStatus.innerHTML=`<div class="pending-confirmation"><strong>Pending order ${escapeHtml(order.order_number||"")} created</strong><p>Status: ${escapeHtml(order.status||"PENDING")}</p><p>Subtotal: ${escapeHtml(order.currency||"USD")} ${money(Number(order.subtotal||0)/100)}</p><p>Sales tax: ${escapeHtml(order.currency||"USD")} ${money(Number(order.tax||0)/100)}</p><p>Shipping: ${escapeHtml(order.currency||"USD")} ${money(Number(order.shipping||0)/100)}</p><p>Total: ${escapeHtml(order.currency||"USD")} ${money(Number(order.total||0)/100)}</p><p>Select a payment method to continue to its hosted payment page.</p><div class="payment-options"><button class="button" type="button" data-payment-provider="STRIPE">Pay with Stripe</button><button class="button" type="button" data-payment-provider="PAYPAL">Pay with PayPal</button></div></div>`;
+   if(customerSelection) checkoutStatus.querySelector('[data-payment-provider="PAYPAL"]')?.remove();
    const paymentController=createPaymentController({config:COMMERCE_CONFIG,orderId:order.id,storage:checkoutSession,holdStorage:localStorage});
    const paymentButtons=checkoutStatus.querySelectorAll("[data-payment-provider]");
    paymentButtons.forEach(button=>button.addEventListener("click",async()=>{
@@ -250,10 +359,15 @@ async function handleCheckoutSubmit(event){
    showCheckoutErrors({request:message||"Check the highlighted order details and try again."});
    checkoutStatus.textContent="The pending order was not created.";
   }else if(result.action==="product-unavailable"){
-   cart=reconcileUnavailableCartItems(cart,result.payload?.error?.product_ids);
+   if(!customerSelection) cart=reconcileUnavailableCartItems(cart,result.payload?.error?.product_ids);
    clearActiveCheckoutAttempt();
-   save();
-   checkoutStatus.textContent="One or more cart items are no longer available. Your cart was updated.";
+   if(customerSelection){
+     resetShippingSelection();
+     $(".cart-panel .tiny").textContent="An item or quantity is unavailable. Check your cart before trying again.";
+   }else{
+     save();
+     checkoutStatus.textContent="One or more cart items are no longer available. Your cart was updated.";
+   }
    setCheckoutOpen(false);
    await loadCatalog();
    if(cartDrawer){cartDrawer.classList.add("open");cartDrawer.setAttribute("aria-hidden","false")}
@@ -263,12 +377,19 @@ async function handleCheckoutSubmit(event){
    setCheckoutOpen(false);
    await loadCatalog();
    if(cartDrawer){cartDrawer.classList.add("open");cartDrawer.setAttribute("aria-hidden","false")}
+  }else if(result.status===409 && ["PACKING_POLICY_REQUIRED","SHIPPING_REVIEW_REQUIRED"].includes(result.payload?.error?.code)){
+   activeCheckoutAttempt={...attempt,packingReview:true};
+   try{saveCheckoutAttempt({storage:checkoutSession,holdStorage:localStorage,attempt:activeCheckoutAttempt})}
+   catch{checkoutStorageError=true}
+   showSavedCheckout();
+   return;
   }else if(result.action==="restart-attempt"){
    checkoutStatus.textContent="This saved checkout conflicts with the order record. Check its status or contact the store before starting another checkout.";
   }else if(result.action==="refresh-shipping"||result.action==="shipping-required"){
    clearActiveCheckoutAttempt();
    resetShippingSelection();
-   checkoutStatus.textContent="Your shipping rate is no longer available. Get current shipping rates and choose a service.";
+   checkoutStatus.textContent=fixedShipping?"Review your cart and confirm standard shipping again.":"Your shipping rate is no longer available. Get current shipping rates and choose a service.";
+   if(fixedShipping)await loadCatalog();
   }else if(result.action==="unsupported-cart"){
    checkoutStatus.textContent="This cart is not available for online checkout.";
   }else{
@@ -428,7 +549,7 @@ function closeReviewModal(){
   document.body.classList.remove("review-modal-open");
   if(reviewModalLastFocus) reviewModalLastFocus.focus();
 }
-reviewGrid.addEventListener("click",e=>{
+reviewGrid?.addEventListener("click",e=>{
   const card=e.target.closest(".review-card");
   if(!card) return;
   const cards=[...reviewGrid.querySelectorAll(".review-card")];
@@ -436,7 +557,7 @@ reviewGrid.addEventListener("click",e=>{
   const index=cards.indexOf(card);
   if(index>=0 && visible[index]) openReviewModal(visible[index]);
 });
-reviewGrid.addEventListener("keydown",e=>{
+reviewGrid?.addEventListener("keydown",e=>{
   if(e.key!=="Enter" && e.key!==" ") return;
   const card=e.target.closest(".review-card");
   if(!card) return;
