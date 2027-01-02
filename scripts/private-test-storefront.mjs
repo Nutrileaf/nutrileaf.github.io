@@ -58,16 +58,26 @@ export function buildPrivateStorefront() {
     }
     if (ext === 'html') body = once(body, '<script type="module" src="ga4-bootstrap.js"></script>', '');
     if (name === 'index.html') {
-      body = between(body, '<section class="newsletter"', '<section class="contact"', '');
+      body = between(body, '<section class="newsletter"', '<section class="contact"', [
+        '<section class="contact" id="test-privacy">',
+        '  <h2>TEST privacy notice</h2>',
+        '  <p>Use only the sample contact, address and payment details supplied for this test. ',
+        '  This browser saves cart and checkout progress. The test store and its service providers ',
+        '  may receive the details you submit.</p>',
+        '</section>', ''
+      ].join('\n'));
+      body = once(body, 'href="privacy.html"', 'href="#test-privacy"');
       body = once(body, '<script type="module" src="post-publication-polish.js"></script>', '');
       body = once(body, '<link rel="canonical" href="https://nutrileaf.github.io/">', '<meta name="robots" content="noindex,nofollow">');
       body = once(body, '<img src="Nutrileaf Logo.png" alt="Nutrileaf Botanical Self-Care" class="brand-logo">', '<strong>NutriLeaf · TEST</strong>');
-      body = once(body, 'id="checkoutForm" novalidate', 'id="checkoutForm" method="post" autocomplete="off" novalidate');
+      body = once(body, '<form id="checkoutForm" novalidate>',
+        '<form id="checkoutForm" method="post" autocomplete="off" novalidate>\n      <strong>Use sample details only.</strong>');
     }
     if (name === 'confirmation.html') {
       body = once(body, "Order status is available only after the store's checkout service is ready.",
         'TEST order · Use the sample email you entered at checkout.');
     }
+    if (ext === 'html') body = body.replace(/(<input\b[^>]*\sautocomplete=)"[^"]*"/g, '$1"off"');
     if (name === 'styles.css') {
       body = body.replace(/url\("nutrileaf-(?:story-herbal|herbal-hero)\.png"\)/g, 'none');
       // Full-screen fallback for engines without the inset shorthand.

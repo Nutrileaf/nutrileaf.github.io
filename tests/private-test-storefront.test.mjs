@@ -63,3 +63,15 @@ test('private config rejects other origins and requires both server-selected pro
   assert.equal(mod.commerceApiBase({...mod.COMMERCE_CONFIG, apiBase: 'https://example.test'}), null);
   assert.throws(() => { mod.COMMERCE_CONFIG.scope.products[0].maxQuantity = 9; }, TypeError);
 });
+
+test('the TEST privacy notice is available offline and the delivery form asks for sample details',()=>{
+  const home=assets['/index.html'].body;
+  assert.equal(home.includes('href="privacy.html"'),false);
+  assert.ok(home.includes('id="test-privacy"'));
+  assert.ok(home.includes('href="#test-privacy"'));
+  assert.match(home,/id="checkoutForm"[^>]*>[\s\S]*?Use sample details only\.[\s\S]*?<input/);
+  for (const page of [home,assets['/confirmation.html'].body]) {
+    assert.doesNotMatch(page,/<input\b[^>]*\sautocomplete="(?!off")/);
+  }
+  assert.ok(source('index.html').includes('href="privacy.html"'));
+});
